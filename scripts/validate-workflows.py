@@ -70,6 +70,28 @@ def validate() -> list[str]:
     if contents.count("aws-actions/configure-aws-credentials@") != 1:
         failures.append("exactly one cloud credential action is allowed")
 
+    provenance = WORKFLOW_DIRECTORY / "sign-provenance.yml"
+    if not provenance.is_file():
+        failures.append("sign-provenance.yml is missing")
+    else:
+        provenance_contents = provenance.read_text(encoding="utf-8")
+        for value in (
+            "workflow_dispatch:",
+            "permissions: {}",
+            "environment: production-signing",
+            "runs-on: ubuntu-24.04",
+            "id-token: write",
+            "scripts/authorize-invocation.py",
+            "scripts/ingest-signing-candidate.py",
+            "scripts/sign-provenance.py",
+            "persist-credentials: false",
+        ):
+            require(provenance_contents, value, provenance.name, failures)
+        if re.search(
+            r"^\s{2}(?:push|pull_request|schedule):", provenance_contents, re.MULTILINE
+        ):
+            failures.append("sign-provenance.yml must be manual-only")
+
     authorization = (ROOT / "scripts" / "authorize-invocation.py").read_text(
         encoding="utf-8"
     )

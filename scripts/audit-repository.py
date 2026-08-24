@@ -14,6 +14,7 @@ ALLOWED_ROOTS = {
     ".gitignore",
     "docs",
     "fixtures",
+    "infra",
     "schemas",
     "scripts",
     "trust",

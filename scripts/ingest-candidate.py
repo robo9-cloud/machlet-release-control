@@ -43,12 +43,12 @@ def file_sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def safe_parts(name: str) -> tuple[str, ...]:
+def safe_parts(name: str, allowed_roots: set[str] | frozenset[str] = ALLOWED_ROOTS) -> tuple[str, ...]:
     if "\\" in name or "\x00" in name:
         raise CandidateError("candidate contains an unsafe path")
     path = PurePosixPath(name)
     parts = tuple(part for part in path.parts if part not in {"", "."})
-    if path.is_absolute() or not parts or ".." in parts or parts[0] not in ALLOWED_ROOTS:
+    if path.is_absolute() or not parts or ".." in parts or parts[0] not in allowed_roots:
         raise CandidateError("candidate contains an unsafe or unexpected path")
     if any(part in FORBIDDEN_NAMES for part in parts):
         raise CandidateError("candidate contains a forbidden source path")
@@ -75,7 +75,11 @@ def validate_size(size: int, total: int) -> int:
     return total
 
 
-def extract_tar(archive: Path, root: Path) -> None:
+def extract_tar(
+    archive: Path,
+    root: Path,
+    allowed_roots: set[str] | frozenset[str] = ALLOWED_ROOTS,
+) -> None:
     count = 0
     total = 0
     try:
@@ -87,7 +91,7 @@ def extract_tar(archive: Path, root: Path) -> None:
             count += 1
             if count > MAXIMUM_FILES:
                 raise CandidateError("candidate file count exceeds policy")
-            parts = safe_parts(member.name)
+            parts = safe_parts(member.name, allowed_roots)
             destination = destination_path(root, parts)
             if member.isdir():
                 destination.mkdir(parents=True, exist_ok=True)
@@ -103,7 +107,11 @@ def extract_tar(archive: Path, root: Path) -> None:
                 shutil.copyfileobj(source, output, length=1024 * 1024)
 
 
-def extract_zip(archive: Path, root: Path) -> None:
+def extract_zip(
+    archive: Path,
+    root: Path,
+    allowed_roots: set[str] | frozenset[str] = ALLOWED_ROOTS,
+) -> None:
     count = 0
     total = 0
     try:
@@ -115,7 +123,7 @@ def extract_zip(archive: Path, root: Path) -> None:
             count += 1
             if count > MAXIMUM_FILES:
                 raise CandidateError("candidate file count exceeds policy")
-            parts = safe_parts(member.filename)
+            parts = safe_parts(member.filename, allowed_roots)
             destination = destination_path(root, parts)
             mode = member.external_attr >> 16
             file_type = stat.S_IFMT(mode)
@@ -154,7 +162,13 @@ def scan_disclosures(root: Path) -> None:
             raise CandidateError(f"candidate disclosure scan failed for {path.name!r}")
 
 
-def ingest(archive: Path, expected_sha256: str, output: Path) -> None:
+def ingest_roots(
+    archive: Path,
+    expected_sha256: str,
+    output: Path,
+    allowed_roots: set[str] | frozenset[str],
+    required_files: set[str] | frozenset[str],
+) -> None:
     if not SHA256_PATTERN.fullmatch(expected_sha256):
         raise CandidateError("candidate SHA-256 is invalid")
     try:
@@ -172,22 +186,37 @@ def ingest(archive: Path, expected_sha256: str, output: Path) -> None:
     temporary = Path(tempfile.mkdtemp(prefix="candidate-", dir=output_parent))
     try:
         if tarfile.is_tarfile(archive):
-            extract_tar(archive, temporary)
+            extract_tar(archive, temporary, allowed_roots)
         elif zipfile.is_zipfile(archive):
-            extract_zip(archive, temporary)
+            extract_zip(archive, temporary, allowed_roots)
         else:
             raise CandidateError("candidate archive format is unsupported")
-        if {path.name for path in temporary.iterdir()} != ALLOWED_ROOTS:
-            raise CandidateError("candidate must contain publication and evidence roots")
-        if not (temporary / "publication" / "publication-manifest.json").is_file():
-            raise CandidateError("candidate publication manifest is missing")
-        if not (temporary / "evidence" / "promotion-evidence.json").is_file():
-            raise CandidateError("candidate promotion evidence is missing")
+        if {path.name for path in temporary.iterdir()} != set(allowed_roots):
+            raise CandidateError("candidate roots do not match policy")
+        for required in sorted(required_files):
+            required_path = temporary.joinpath(*PurePosixPath(required).parts)
+            if not required_path.is_file() or required_path.is_symlink():
+                raise CandidateError(f"candidate required file is missing: {required}")
         scan_disclosures(temporary)
         os.replace(temporary, output)
     except Exception:
         shutil.rmtree(temporary, ignore_errors=True)
         raise
+
+
+def ingest(archive: Path, expected_sha256: str, output: Path) -> None:
+    ingest_roots(
+        archive,
+        expected_sha256,
+        output,
+        ALLOWED_ROOTS,
+        frozenset(
+            {
+                "publication/publication-manifest.json",
+                "evidence/promotion-evidence.json",
+            }
+        ),
+    )
 
 
 def main() -> int:

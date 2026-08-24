@@ -67,6 +67,26 @@ class CandidateIngestionTests(unittest.TestCase):
         )
         self.assertFalse((output / "publication" / "archive.zip").stat().st_mode & 0o111)
 
+    def test_signing_root_uses_an_exact_separate_contract(self) -> None:
+        archive = self.tar(
+            {
+                "candidate/signing-request.json": b"{}\n",
+                "candidate/archive.zip": b"opaque final bytes",
+            }
+        )
+        output = self.root / "signing"
+        MODULE.ingest_roots(
+            archive,
+            self.digest(archive),
+            output,
+            frozenset({"candidate"}),
+            frozenset({"candidate/signing-request.json"}),
+        )
+        self.assertEqual(
+            (output / "candidate" / "archive.zip").read_bytes(),
+            b"opaque final bytes",
+        )
+
     def test_digest_mismatch_fails(self) -> None:
         archive = self.tar(self.valid_members())
         with self.assertRaisesRegex(MODULE.CandidateError, "does not match"):

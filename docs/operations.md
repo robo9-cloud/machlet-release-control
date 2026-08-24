@@ -8,6 +8,16 @@ enabled for rehearsals. A production job starts only after preflight succeeds
 and the protected `production-signing` environment receives approval from a
 different trusted human.
 
+## Keyless provenance
+
+Dispatch `sign-provenance.yml` from `main` with the exact release ID, full
+commit, immutable public signing-candidate URL, and archive SHA-256. The
+protected job parses the candidate as data, signs all six final platform
+archives plus `release-manifest.json`, immediately verifies every bundle
+against its exact workflow identity and issuer, and retains sanitized evidence.
+It cannot run from a pull request, fork, alternate ref, self-hosted runner, or
+without approval from `production-signing`.
+
 ## Recovery
 
 - Evidence, signature, or candidate failure: fix the producer and create new

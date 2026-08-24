@@ -29,6 +29,8 @@ Run the source-free checks locally with Python 3.12 or newer:
 python3 scripts/audit-repository.py
 python3 scripts/validate-workflows.py
 python3 scripts/authorize-invocation-test.py
+python3 scripts/sign-provenance-test.py
+python3 scripts/validate-kms-fallback.py
 python3 scripts/release/promotion-evidence-test.py
 python3 scripts/ingest-candidate-test.py
 ```

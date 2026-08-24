@@ -1,0 +1,101 @@
+name: Sign release provenance
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_id:
+        description: Exact YYYY.MM.DD-12_HEX release ID
+        required: true
+        type: string
+      commit:
+        description: Exact full 40-character product commit
+        required: true
+        type: string
+      candidate_url:
+        description: Public HTTPS immutable signing-candidate URL
+        required: true
+        type: string
+      candidate_sha256:
+        description: Exact signing-candidate archive SHA-256
+        required: true
+        type: string
+
+permissions: {}
+
+env:
+  PYTHONDONTWRITEBYTECODE: "1"
+
+concurrency:
+  group: provenance-${{ inputs.release_id }}
+  cancel-in-progress: false
+
+jobs:
+  sign:
+    name: Protected keyless provenance
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: production-signing
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Check out public control tooling only
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Authorize exact hosted invocation
+        run: |
+          python3 scripts/authorize-invocation.py \
+            --repository "${GITHUB_REPOSITORY}" \
+            --ref "${GITHUB_REF}" \
+            --event "${GITHUB_EVENT_NAME}" \
+            --runner-environment "${RUNNER_ENVIRONMENT}" \
+            --release-id '${{ inputs.release_id }}' \
+            --commit '${{ inputs.commit }}'
+
+      - name: Install pinned Cosign
+        uses: sigstore/cosign-installer@d58896d6a1865668819e1d91763c7751a165e159 # v3.9.2
+
+      - name: Download and safely ingest immutable signing candidate
+        env:
+          CANDIDATE_URL: ${{ inputs.candidate_url }}
+          CANDIDATE_SHA256: ${{ inputs.candidate_sha256 }}
+        run: |
+          set -Eeuo pipefail
+          python3 scripts/fetch-candidate.py \
+            --url "${CANDIDATE_URL}" \
+            --expected-sha256 "${CANDIDATE_SHA256}" \
+            --output "${RUNNER_TEMP}/candidate.tar.gz"
+          python3 scripts/ingest-signing-candidate.py \
+            --archive "${RUNNER_TEMP}/candidate.tar.gz" \
+            --sha256 "${CANDIDATE_SHA256}" \
+            --output "${RUNNER_TEMP}/ingested"
+
+      - name: Sign and immediately verify every final subject
+        run: |
+          python3 scripts/sign-provenance.py \
+            --directory "${RUNNER_TEMP}/ingested/candidate" \
+            --output "${RUNNER_TEMP}/signed" \
+            --cosign cosign \
+            --run-url "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+
+      - name: Package exact signed result
+        run: |
+          set -Eeuo pipefail
+          tar --create --gzip \
+            --file "${RUNNER_TEMP}/signed-provenance.tar.gz" \
+            --directory "${RUNNER_TEMP}/signed" .
+          sha256sum "${RUNNER_TEMP}/signed-provenance.tar.gz" \
+            >"${RUNNER_TEMP}/signed-provenance.tar.gz.sha256"
+
+      - name: Retain signed subjects, bundles, and sanitized evidence
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: signed-provenance-${{ inputs.release_id }}-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/signed-provenance.tar.gz
+            ${{ runner.temp }}/signed-provenance.tar.gz.sha256
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
