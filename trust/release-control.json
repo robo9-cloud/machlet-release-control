@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "repository": "robo9-cloud/machlet-release-control",
+  "default_branch": "main",
+  "production_environment": "production-signing",
+  "sigstore": {
+    "issuer": "https://token.actions.githubusercontent.com",
+    "promotion_identity": "https://github.com/robo9-cloud/machlet-release-control/.github/workflows/promote-release.yml@refs/heads/main"
+  },
+  "aws": {
+    "audience": "sts.amazonaws.com",
+    "workflow_ref": "robo9-cloud/machlet-release-control/.github/workflows/promote-release.yml@refs/heads/main",
+    "subject": "repo:robo9-cloud/machlet-release-control:environment:production-signing",
+    "ref": "refs/heads/main"
+  }
+}
+

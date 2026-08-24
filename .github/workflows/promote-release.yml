@@ -1,0 +1,228 @@
+name: Promote verified Machlet release
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_id:
+        description: Exact YYYY.MM.DD-12_HEX release ID
+        required: true
+        type: string
+      commit:
+        description: Exact full 40-character product commit
+        required: true
+        type: string
+      candidate_url:
+        description: Public HTTPS source-free candidate URL; empty only for dry run
+        required: false
+        type: string
+      candidate_sha256:
+        description: Exact candidate archive SHA-256; empty only for dry run
+        required: false
+        type: string
+      dry_run:
+        description: Validate without AWS credentials or public mutation
+        required: true
+        default: true
+        type: boolean
+
+permissions: {}
+
+env:
+  PYTHONDONTWRITEBYTECODE: "1"
+
+concurrency:
+  group: machlet-stable-promotion
+  cancel-in-progress: false
+
+jobs:
+  preflight:
+    name: Source-free candidate preflight
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    outputs:
+      started_at: ${{ steps.candidate.outputs.started_at }}
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Check out public control tooling only
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Reject an unauthorized invocation identity
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          python3 scripts/authorize-invocation.py \
+            --repository "${GITHUB_REPOSITORY}" \
+            --ref "${GITHUB_REF}" \
+            --event "${GITHUB_EVENT_NAME}" \
+            --runner-environment "${RUNNER_ENVIRONMENT}" \
+            --release-id '${{ inputs.release_id }}' \
+            --commit '${{ inputs.commit }}'
+
+      - name: Install pinned Cosign
+        uses: sigstore/cosign-installer@d58896d6a1865668819e1d91763c7751a165e159 # v3.9.2
+
+      - name: Ingest candidate without executing product bytes
+        id: candidate
+        shell: bash
+        env:
+          CANDIDATE_URL: ${{ inputs.candidate_url }}
+          CANDIDATE_SHA256: ${{ inputs.candidate_sha256 }}
+          RELEASE_ID: ${{ inputs.release_id }}
+          RELEASE_COMMIT: ${{ inputs.commit }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -Eeuo pipefail
+          started_at="$(date -u +'%Y-%m-%dT%H:%M:%SZ')"
+          archive="${RUNNER_TEMP}/candidate.tar.gz"
+          if [[ "${DRY_RUN}" == 'true' ]]; then
+            python3 scripts/create-dry-run-candidate.py \
+              --output "${RUNNER_TEMP}/candidate-source" \
+              --version "${RELEASE_ID}" \
+              --commit "${RELEASE_COMMIT}" \
+              --base-url 'https://downloads.example.com' \
+              --run-id "${GITHUB_RUN_ID}"
+            tar --create --gzip \
+              --file "${archive}" \
+              --directory "${RUNNER_TEMP}/candidate-source" \
+              publication evidence
+            candidate_sha256="$(sha256sum "${archive}" | awk '{print $1}')"
+            bucket='machlet-dry-run-assets'
+            distribution_id='E123456789ABC'
+            base_url='https://downloads.example.com'
+          else
+            [[ -n "${CANDIDATE_URL}" && -n "${CANDIDATE_SHA256}" ]]
+            python3 scripts/fetch-candidate.py \
+              --url "${CANDIDATE_URL}" \
+              --expected-sha256 "${CANDIDATE_SHA256}" \
+              --output "${archive}"
+            candidate_sha256="${CANDIDATE_SHA256}"
+            bucket='${{ vars.RELEASE_BUCKET }}'
+            distribution_id='${{ vars.DISTRIBUTION_ID }}'
+            base_url='${{ vars.DISTRIBUTION_BASE_URL }}'
+            [[ -n "${bucket}" && -n "${distribution_id}" && -n "${base_url}" ]]
+          fi
+          python3 scripts/ingest-candidate.py \
+            --archive "${archive}" \
+            --sha256 "${candidate_sha256}" \
+            --output "${RUNNER_TEMP}/verified"
+          {
+            printf 'candidate_sha256=%s\n' "${candidate_sha256}"
+            printf 'started_at=%s\n' "${started_at}"
+            printf 'bucket=%s\n' "${bucket}"
+            printf 'distribution_id=%s\n' "${distribution_id}"
+            printf 'base_url=%s\n' "${base_url}"
+          } >>"${GITHUB_OUTPUT}"
+
+      - name: Sign and verify the exact promotion evidence
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          evidence="${RUNNER_TEMP}/verified/evidence/promotion-evidence.json"
+          bundle="${RUNNER_TEMP}/verified/evidence/promotion-evidence.json.sigstore.json"
+          cosign sign-blob --yes --bundle "${bundle}" "${evidence}"
+          python3 scripts/release/promotion-evidence.py \
+            --publication-directory "${RUNNER_TEMP}/verified/publication" \
+            --evidence-directory "${RUNNER_TEMP}/verified/evidence" \
+            --cosign cosign
+
+      - name: Build the stable plan without AWS credentials
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          python3 scripts/release/publish-distribution.py \
+            --publication-directory "${RUNNER_TEMP}/verified/publication" \
+            --promotion-evidence-directory "${RUNNER_TEMP}/verified/evidence" \
+            --cosign cosign \
+            --bucket '${{ steps.candidate.outputs.bucket }}' \
+            --distribution-id '${{ steps.candidate.outputs.distribution_id }}' \
+            --base-url '${{ steps.candidate.outputs.base_url }}' \
+            --channel stable \
+            --actor "${GITHUB_ACTOR}" \
+            --run-url "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" \
+            --attempt-id "${GITHUB_RUN_ID}.${GITHUB_RUN_ATTEMPT}" \
+            --audit-time '${{ steps.candidate.outputs.started_at }}' \
+            --dry-run >"${RUNNER_TEMP}/promotion-plan.json"
+
+      - name: Retain the exact verified candidate for the protected job
+        if: ${{ inputs.dry_run == false }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: verified-candidate-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/verified
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+  promote:
+    name: Protected stable commit
+    if: ${{ inputs.dry_run == false }}
+    needs: preflight
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: production-signing
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Check out public control tooling only
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Restore the verified source-free candidate
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: verified-candidate-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/verified
+
+      - name: Install pinned Cosign
+        uses: sigstore/cosign-installer@d58896d6a1865668819e1d91763c7751a165e159 # v3.9.2
+
+      - name: Reverify evidence before requesting cloud authority
+        run: |
+          python3 scripts/authorize-invocation.py \
+            --repository "${GITHUB_REPOSITORY}" \
+            --ref "${GITHUB_REF}" \
+            --event "${GITHUB_EVENT_NAME}" \
+            --runner-environment "${RUNNER_ENVIRONMENT}" \
+            --release-id '${{ inputs.release_id }}' \
+            --commit '${{ inputs.commit }}'
+          python3 scripts/release/promotion-evidence.py \
+            --publication-directory "${RUNNER_TEMP}/verified/publication" \
+            --evidence-directory "${RUNNER_TEMP}/verified/evidence" \
+            --cosign cosign
+
+      - name: Assume the least-privilege promotion role with OIDC
+        uses: aws-actions/configure-aws-credentials@61815dcd50bd041e203e49132bacad1fd04d2708 # v5
+        with:
+          role-to-assume: ${{ vars.PROMOTION_ROLE_ARN }}
+          role-session-name: machlet-${{ github.run_id }}-${{ github.run_attempt }}
+          aws-region: ${{ vars.AWS_REGION }}
+          allowed-account-ids: ${{ vars.AWS_ACCOUNT_ID }}
+          mask-aws-account-id: true
+
+      - name: Atomically promote and verify stable
+        env:
+          RELEASE_BUCKET: ${{ vars.RELEASE_BUCKET }}
+          DISTRIBUTION_ID: ${{ vars.DISTRIBUTION_ID }}
+          DISTRIBUTION_BASE_URL: ${{ vars.DISTRIBUTION_BASE_URL }}
+          AWS_REGION: ${{ vars.AWS_REGION }}
+        run: |
+          set -Eeuo pipefail
+          python3 scripts/release/publish-distribution.py \
+            --publication-directory "${RUNNER_TEMP}/verified/publication" \
+            --promotion-evidence-directory "${RUNNER_TEMP}/verified/evidence" \
+            --cosign cosign \
+            --bucket "${RELEASE_BUCKET}" \
+            --distribution-id "${DISTRIBUTION_ID}" \
+            --base-url "${DISTRIBUTION_BASE_URL}" \
+            --channel stable \
+            --actor "${GITHUB_ACTOR}" \
+            --run-url "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" \
+            --attempt-id "${GITHUB_RUN_ID}.${GITHUB_RUN_ATTEMPT}" \
+            --audit-time '${{ needs.preflight.outputs.started_at }}' \
+            --aws-region "${AWS_REGION}"

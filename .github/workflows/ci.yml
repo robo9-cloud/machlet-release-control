@@ -1,0 +1,59 @@
+name: Public control policy
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  PYTHONDONTWRITEBYTECODE: "1"
+
+concurrency:
+  group: public-control-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  policy:
+    name: Source-free policy and negative tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out public control tooling
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Audit repository disclosure and workflow policy
+        run: |
+          python3 scripts/audit-repository.py
+          python3 scripts/validate-workflows.py
+
+      - name: Run candidate and promotion evidence tests
+        run: |
+          python3 scripts/ingest-candidate-test.py
+          python3 scripts/fetch-candidate-test.py
+          python3 scripts/authorize-invocation-test.py
+          python3 scripts/release/promotion-evidence-test.py
+
+      - name: Rehearse source-free candidate generation and ingestion
+        run: |
+          version='2026.08.24-0123456789ab'
+          commit='0123456789abcdef0123456789abcdef01234567'
+          python3 scripts/create-dry-run-candidate.py \
+            --output "${RUNNER_TEMP}/candidate-source" \
+            --version "${version}" \
+            --commit "${commit}" \
+            --run-id "${GITHUB_RUN_ID}"
+          tar --create --gzip \
+            --file "${RUNNER_TEMP}/candidate.tar.gz" \
+            --directory "${RUNNER_TEMP}/candidate-source" \
+            publication evidence
+          digest="$(sha256sum "${RUNNER_TEMP}/candidate.tar.gz" | awk '{print $1}')"
+          python3 scripts/ingest-candidate.py \
+            --archive "${RUNNER_TEMP}/candidate.tar.gz" \
+            --sha256 "${digest}" \
+            --output "${RUNNER_TEMP}/candidate-verified"
