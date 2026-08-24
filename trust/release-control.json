@@ -1,6 +1,9 @@
 {
   "schema_version": 1,
   "repository": "robo9-cloud/machlet-release-control",
+  "repository_id": 1345499976,
+  "owner": "robo9-cloud",
+  "owner_id": 98675582,
   "default_branch": "main",
   "production_environment": "production-signing",
   "sigstore": {
@@ -14,4 +17,3 @@
     "ref": "refs/heads/main"
   }
 }
-
