@@ -40,7 +40,8 @@ def validate() -> list[str]:
         ):
             if forbidden in contents:
                 failures.append(f"{workflow.name} contains forbidden token: {forbidden}")
-        if "runs-on:" in contents and "runs-on: ubuntu-24.04" not in contents:
+        hosted_images = ("runs-on: ubuntu-24.04", "runs-on: windows-2025", "runs-on: macos-15")
+        if "runs-on:" in contents and not any(image in contents for image in hosted_images):
             failures.append(f"{workflow.name} must use the declared GitHub-hosted image")
 
     promote = WORKFLOW_DIRECTORY / "promote-release.yml"
@@ -91,6 +92,28 @@ def validate() -> list[str]:
             r"^\s{2}(?:push|pull_request|schedule):", provenance_contents, re.MULTILINE
         ):
             failures.append("sign-provenance.yml must be manual-only")
+
+    macos = WORKFLOW_DIRECTORY / "sign-macos.yml"
+    if macos.is_file():
+        macos_contents = macos.read_text(encoding="utf-8")
+        for value in (
+            "workflow_dispatch:",
+            "permissions: {}",
+            "environment: production-signing",
+            "runs-on: macos-15",
+            "scripts/authorize-invocation.py",
+            "scripts/macos-signing.py",
+            "codesign --verify --strict --verbose=2",
+            "spctl --assess --type execute --verbose=4",
+            "xcrun notarytool submit",
+            "security delete-keychain",
+            "persist-credentials: false",
+        ):
+            require(macos_contents, value, macos.name, failures)
+        if "id-token: write" in macos_contents:
+            failures.append("sign-macos.yml must not request GitHub OIDC authority")
+        if re.search(r"^\s{2}(?:push|pull_request|schedule):", macos_contents, re.MULTILINE):
+            failures.append("sign-macos.yml must be manual-only")
 
     authorization = (ROOT / "scripts" / "authorize-invocation.py").read_text(
         encoding="utf-8"
