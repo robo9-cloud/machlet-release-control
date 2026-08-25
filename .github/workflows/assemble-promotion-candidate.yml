@@ -1,0 +1,177 @@
+name: Assemble complete stable-promotion candidate
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_id:
+        description: Exact YYYY.MM.DD-12_HEX release ID
+        required: true
+        type: string
+      commit:
+        description: Exact full 40-character product commit
+        required: true
+        type: string
+      publication_run_id:
+        description: Successful assemble-publication run ID
+        required: true
+        type: string
+      verify_run_id:
+        description: Successful verify-candidate run ID
+        required: true
+        type: string
+      qualification_run_id:
+        description: Successful qualify-platforms run ID
+        required: true
+        type: string
+      windows_run_id:
+        description: Successful sign-windows run ID
+        required: true
+        type: string
+      macos_run_id:
+        description: Successful sign-macos run ID
+        required: true
+        type: string
+      preview_run_id:
+        description: Successful preview-smoke run ID
+        required: true
+        type: string
+
+permissions: {}
+
+env:
+  PYTHONDONTWRITEBYTECODE: "1"
+
+concurrency:
+  group: promotion-candidate-${{ inputs.release_id }}
+  cancel-in-progress: false
+
+jobs:
+  assemble:
+    name: Bind all 17 exact promotion gates
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Check out public control tooling only
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Authorize exact hosted invocation
+        run: |
+          python3 scripts/authorize-invocation.py \
+            --repository "${GITHUB_REPOSITORY}" \
+            --ref "${GITHUB_REF}" \
+            --event "${GITHUB_EVENT_NAME}" \
+            --runner-environment "${RUNNER_ENVIRONMENT}" \
+            --release-id '${{ inputs.release_id }}' \
+            --commit '${{ inputs.commit }}'
+
+      - name: Restore exact publication candidate and provenance gate
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: publication-${{ inputs.release_id }}-${{ inputs.publication_run_id }}
+          path: ${{ runner.temp }}/publication-run
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: ${{ inputs.publication_run_id }}
+
+      - name: Restore final-candidate gates
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: candidate-gates-${{ inputs.release_id }}-${{ inputs.verify_run_id }}
+          path: ${{ runner.temp }}/verify-gates
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: ${{ inputs.verify_run_id }}
+
+      - name: Restore all six native qualification gates
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: native-*-${{ inputs.release_id }}-${{ inputs.qualification_run_id }}
+          path: ${{ runner.temp }}/native-gates
+          merge-multiple: true
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: ${{ inputs.qualification_run_id }}
+
+      - name: Restore Windows native signing gates
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: windows-signed-${{ inputs.release_id }}-${{ inputs.windows_run_id }}
+          path: ${{ runner.temp }}/windows-gates
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: ${{ inputs.windows_run_id }}
+
+      - name: Restore macOS native signing gates
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: macos-signed-${{ inputs.release_id }}-${{ inputs.macos_run_id }}
+          path: ${{ runner.temp }}/macos-gates
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: ${{ inputs.macos_run_id }}
+
+      - name: Restore anonymous preview gate
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: preview-gate-${{ inputs.release_id }}-${{ inputs.preview_run_id }}
+          path: ${{ runner.temp }}/preview-gate
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: ${{ inputs.preview_run_id }}
+
+      - name: Assemble and independently validate the exact gate set
+        run: |
+          set -Eeuo pipefail
+          (cd "${RUNNER_TEMP}/publication-run" && sha256sum --check publication-candidate.tar.gz.sha256)
+          mkdir -p "${RUNNER_TEMP}/candidate/publication" "${RUNNER_TEMP}/candidate/evidence"
+          tar --extract --gzip --file "${RUNNER_TEMP}/publication-run/publication-candidate.tar.gz" --directory "${RUNNER_TEMP}/candidate" publication
+          while IFS= read -r -d '' source; do
+            destination="${RUNNER_TEMP}/candidate/evidence/$(basename "${source}")"
+            [[ ! -e "${destination}" ]] || {
+              printf 'duplicate promotion gate: %s\n' "$(basename "${source}")" >&2
+              exit 1
+            }
+            cp "${source}" "${destination}"
+          done < <(
+            find \
+              "${RUNNER_TEMP}/publication-run" \
+              "${RUNNER_TEMP}/verify-gates" \
+              "${RUNNER_TEMP}/native-gates" \
+              "${RUNNER_TEMP}/windows-gates" \
+              "${RUNNER_TEMP}/macos-gates" \
+              "${RUNNER_TEMP}/preview-gate" \
+              -type f -name 'gate-*.json' -print0
+          )
+          generated_at="$(date -u +'%Y-%m-%dT%H:%M:%SZ')"
+          expires_at="$(date -u -d '+24 hours' +'%Y-%m-%dT%H:%M:%SZ')"
+          python3 scripts/assemble-promotion-evidence.py \
+            --publication-directory "${RUNNER_TEMP}/candidate/publication" \
+            --gates-directory "${RUNNER_TEMP}/candidate/evidence" \
+            --output "${RUNNER_TEMP}/evidence-rehearsal" \
+            --generated-at "${generated_at}" \
+            --expires-at "${expires_at}"
+
+      - name: Package exact promotion input
+        run: |
+          set -Eeuo pipefail
+          tar --create --gzip --file "${RUNNER_TEMP}/promotion-candidate.tar.gz" --directory "${RUNNER_TEMP}/candidate" publication evidence
+          (
+            cd "${RUNNER_TEMP}"
+            sha256sum promotion-candidate.tar.gz >promotion-candidate.tar.gz.sha256
+          )
+
+      - name: Retain complete promotion candidate
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: promotion-candidate-${{ inputs.release_id }}-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/promotion-candidate.tar.gz
+            ${{ runner.temp }}/promotion-candidate.tar.gz.sha256
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0

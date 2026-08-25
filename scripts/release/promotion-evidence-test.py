@@ -85,7 +85,15 @@ class PromotionEvidenceTests(unittest.TestCase):
         return {"name": name, "sha256": sha256, "size": size}
 
     def gate_subjects(self, name: str) -> list[dict[str, object]]:
-        names = {"publication-manifest.json"}
+        names: set[str] = set()
+        if name in {
+            "binary-terms",
+            "release-audit",
+            "dependency-compliance",
+            "disclosure-audit",
+            "public-docs",
+        }:
+            names.add("publication-manifest.json")
         platform = MODULE.PLATFORM_GATE_ARCHIVES.get(name)
         if platform:
             names.add(MODULE.expected_archive_name(VERSION, platform))
@@ -116,7 +124,6 @@ class PromotionEvidenceTests(unittest.TestCase):
                 "release": {
                     "id": VERSION,
                     "commit": COMMIT,
-                    "publication_manifest_sha256": self.publication.manifest_sha256,
                 },
                 "verified_at": "2026-08-24T19:00:00Z",
                 "producer": {
@@ -204,7 +211,8 @@ class PromotionEvidenceTests(unittest.TestCase):
     def test_platform_gate_must_cover_exact_archive(self) -> None:
         def mutate(name, gate):
             if name == "native-linux-arm64":
-                gate["subjects"] = [self.subject("publication-manifest.json")]
+                archive = MODULE.expected_archive_name(VERSION, "linux_amd64")
+                gate["subjects"] = [self.subject(archive)]
 
         self.write_evidence(gate_mutator=mutate)
         with self.assertRaisesRegex(MODULE.EvidenceError, "platform archive"):

@@ -40,7 +40,13 @@ def validate() -> list[str]:
         ):
             if forbidden in contents:
                 failures.append(f"{workflow.name} contains forbidden token: {forbidden}")
-        if "runs-on:" in contents and "runs-on: ubuntu-24.04" not in contents:
+        hosted_images = (
+            "runs-on: ubuntu-24.04",
+            "runs-on: windows-2025",
+            "runs-on: macos-15",
+            "runs-on: ${{ matrix.runner }}",
+        )
+        if "runs-on:" in contents and not any(image in contents for image in hosted_images):
             failures.append(f"{workflow.name} must use the declared GitHub-hosted image")
 
     promote = WORKFLOW_DIRECTORY / "promote-release.yml"
@@ -70,6 +76,116 @@ def validate() -> list[str]:
     if contents.count("aws-actions/configure-aws-credentials@") != 1:
         failures.append("exactly one cloud credential action is allowed")
 
+    provenance = WORKFLOW_DIRECTORY / "sign-release.yml"
+    if not provenance.is_file():
+        failures.append("sign-release.yml is missing")
+    else:
+        provenance_contents = provenance.read_text(encoding="utf-8")
+        for value in (
+            "workflow_dispatch:",
+            "permissions: {}",
+            "environment: production-signing",
+            "runs-on: ubuntu-24.04",
+            "id-token: write",
+            "scripts/authorize-invocation.py",
+            "scripts/ingest-signing-candidate.py",
+            "scripts/sign-provenance.py",
+            "persist-credentials: false",
+        ):
+            require(provenance_contents, value, provenance.name, failures)
+        if re.search(
+            r"^\s{2}(?:push|pull_request|schedule):", provenance_contents, re.MULTILINE
+        ):
+            failures.append("sign-release.yml must be manual-only")
+
+    for filename, required in {
+        "assemble-final-candidate.yml": (
+            "scripts/ingest-signing-candidate.py",
+            "scripts/assemble-final-candidate.py",
+            "windows_run_id:",
+            "macos_run_id:",
+        ),
+        "assemble-publication.yml": (
+            "scripts/assemble-publication.py",
+            "final_assembly_run_id:",
+            "sign_release_run_id:",
+            "publication-candidate.tar.gz",
+        ),
+        "assemble-promotion-candidate.yml": (
+            "scripts/assemble-promotion-evidence.py",
+            "Bind all 17 exact promotion gates",
+            "promotion-candidate.tar.gz",
+        ),
+        "verify-candidate.yml": (
+            "scripts/ingest-publication-candidate.py",
+            "scripts/verify-publication.py",
+            "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02",
+        ),
+        "preview-smoke.yml": (
+            "scripts/fetch-candidate.py",
+            "scripts/preview-smoke.py",
+            "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02",
+        ),
+        "qualify-platforms.yml": (
+            "ubuntu-24.04-arm",
+            "windows-11-arm",
+            "macos-15-intel",
+            "scripts/qualify-platform.py",
+        ),
+    }.items():
+        workflow = WORKFLOW_DIRECTORY / filename
+        if not workflow.is_file():
+            failures.append(f"{filename} is missing")
+            continue
+        workflow_contents = workflow.read_text(encoding="utf-8")
+        for value in (
+            "workflow_dispatch:",
+            "permissions: {}",
+            "scripts/authorize-invocation.py",
+            "persist-credentials: false",
+            *required,
+        ):
+            require(workflow_contents, value, filename, failures)
+        if re.search(
+            r"^\s{2}(?:push|pull_request|schedule):", workflow_contents, re.MULTILINE
+        ):
+            failures.append(f"{filename} must be manual-only")
+
+    for script in (
+        "assemble-final-candidate.py",
+        "assemble-publication.py",
+        "assemble-promotion-evidence.py",
+        "ingest-publication-candidate.py",
+        "preview-smoke.py",
+        "qualify-platform.py",
+        "release-gate.py",
+        "verify-publication.py",
+    ):
+        if not (ROOT / "scripts" / script).is_file():
+            failures.append(f"required release-control script is missing: {script}")
+
+    macos = WORKFLOW_DIRECTORY / "sign-macos.yml"
+    if macos.is_file():
+        macos_contents = macos.read_text(encoding="utf-8")
+        for value in (
+            "workflow_dispatch:",
+            "permissions: {}",
+            "environment: production-signing",
+            "runs-on: macos-15",
+            "scripts/authorize-invocation.py",
+            "scripts/macos-signing.py",
+            "codesign --verify --strict --verbose=2",
+            "spctl --assess --type execute --verbose=4",
+            "xcrun notarytool submit",
+            "security delete-keychain",
+            "persist-credentials: false",
+        ):
+            require(macos_contents, value, macos.name, failures)
+        if "id-token: write" in macos_contents:
+            failures.append("sign-macos.yml must not request GitHub OIDC authority")
+        if re.search(r"^\s{2}(?:push|pull_request|schedule):", macos_contents, re.MULTILINE):
+            failures.append("sign-macos.yml must be manual-only")
+
     authorization = (ROOT / "scripts" / "authorize-invocation.py").read_text(
         encoding="utf-8"
     )
@@ -81,6 +197,25 @@ def validate() -> list[str]:
     ):
         if value not in authorization:
             failures.append(f"authorization policy is missing exact claim: {value}")
+
+    windows = WORKFLOW_DIRECTORY / "sign-windows.yml"
+    if windows.is_file():
+        windows_contents = windows.read_text(encoding="utf-8")
+        for value in (
+            "workflow_dispatch:",
+            "permissions: {}",
+            "environment: production-signing",
+            "runs-on: windows-2025",
+            "id-token: write",
+            "scripts/authorize-invocation.py",
+            "scripts/windows-signing.py",
+            "scripts/verify-authenticode.ps1",
+            "cache-dependencies: false",
+            "persist-credentials: false",
+        ):
+            require(windows_contents, value, windows.name, failures)
+        if re.search(r"^\s{2}(?:push|pull_request|schedule):", windows_contents, re.MULTILINE):
+            failures.append("sign-windows.yml must be manual-only")
 
     codeowners = (ROOT / ".github" / "CODEOWNERS").read_text(encoding="utf-8")
     for sensitive in ("/.github/workflows/", "/scripts/", "/schemas/", "/trust/"):

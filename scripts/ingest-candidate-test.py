@@ -51,12 +51,14 @@ class CandidateIngestionTests(unittest.TestCase):
 
     @staticmethod
     def valid_members() -> dict[str, bytes]:
-        return {
+        members = {
             "publication/publication-manifest.json": b"{}\n",
             "publication/archive.zip": b"binary bytes",
-            "evidence/promotion-evidence.json": b"{}\n",
-            "evidence/gate-release-audit.json": b"{}\n",
         }
+        members.update(
+            {f"evidence/gate-{name}.json": b"{}\n" for name in MODULE.PROMOTION_GATES}
+        )
+        return members
 
     def test_valid_tar_is_extracted_as_data(self) -> None:
         archive = self.tar(self.valid_members())
@@ -66,6 +68,26 @@ class CandidateIngestionTests(unittest.TestCase):
             (output / "publication" / "archive.zip").read_bytes(), b"binary bytes"
         )
         self.assertFalse((output / "publication" / "archive.zip").stat().st_mode & 0o111)
+
+    def test_signing_root_uses_an_exact_separate_contract(self) -> None:
+        archive = self.tar(
+            {
+                "candidate/signing-request.json": b"{}\n",
+                "candidate/archive.zip": b"opaque final bytes",
+            }
+        )
+        output = self.root / "signing"
+        MODULE.ingest_roots(
+            archive,
+            self.digest(archive),
+            output,
+            frozenset({"candidate"}),
+            frozenset({"candidate/signing-request.json"}),
+        )
+        self.assertEqual(
+            (output / "candidate" / "archive.zip").read_bytes(),
+            b"opaque final bytes",
+        )
 
     def test_digest_mismatch_fails(self) -> None:
         archive = self.tar(self.valid_members())

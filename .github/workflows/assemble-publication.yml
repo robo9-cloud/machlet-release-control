@@ -1,0 +1,109 @@
+name: Assemble promotable Machlet publication
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_id:
+        description: Exact YYYY.MM.DD-12_HEX release ID
+        required: true
+        type: string
+      commit:
+        description: Exact full 40-character product commit
+        required: true
+        type: string
+      final_assembly_run_id:
+        description: Successful assemble-final-candidate run ID
+        required: true
+        type: string
+      sign_release_run_id:
+        description: Successful sign-release run ID
+        required: true
+        type: string
+
+permissions: {}
+
+env:
+  PYTHONDONTWRITEBYTECODE: "1"
+
+concurrency:
+  group: publication-assembly-${{ inputs.release_id }}
+  cancel-in-progress: false
+
+jobs:
+  assemble:
+    name: Bind final subjects, bundles, and publication manifest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Check out public control tooling only
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Authorize exact hosted invocation
+        run: |
+          python3 scripts/authorize-invocation.py \
+            --repository "${GITHUB_REPOSITORY}" \
+            --ref "${GITHUB_REF}" \
+            --event "${GITHUB_EVENT_NAME}" \
+            --runner-environment "${RUNNER_ENVIRONMENT}" \
+            --release-id '${{ inputs.release_id }}' \
+            --commit '${{ inputs.commit }}'
+
+      - name: Restore exact final assembly
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: final-assembly-${{ inputs.release_id }}-${{ inputs.final_assembly_run_id }}
+          path: ${{ runner.temp }}/assembly
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: ${{ inputs.final_assembly_run_id }}
+
+      - name: Restore exact final signature result
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: signed-release-${{ inputs.release_id }}-${{ inputs.sign_release_run_id }}
+          path: ${{ runner.temp }}/signing
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: ${{ inputs.sign_release_run_id }}
+
+      - name: Verify handoff archives and extract only expected roots
+        run: |
+          set -Eeuo pipefail
+          (cd "${RUNNER_TEMP}/assembly" && sha256sum --check final-assembly.SHA256SUMS)
+          (cd "${RUNNER_TEMP}/signing" && sha256sum --check signed-release.tar.gz.sha256)
+          mkdir "${RUNNER_TEMP}/publication-input" "${RUNNER_TEMP}/signed"
+          tar --extract --gzip --file "${RUNNER_TEMP}/assembly/publication-input.tar.gz" --directory "${RUNNER_TEMP}/publication-input" --strip-components=1 publication-input
+          tar --extract --gzip --file "${RUNNER_TEMP}/signing/signed-release.tar.gz" --directory "${RUNNER_TEMP}/signed"
+
+      - name: Assemble and revalidate complete publication
+        run: |
+          python3 scripts/assemble-publication.py \
+            --publication-input "${RUNNER_TEMP}/publication-input" \
+            --signed "${RUNNER_TEMP}/signed" \
+            --output "${RUNNER_TEMP}/result"
+
+      - name: Package exact anonymous publication candidate
+        run: |
+          set -Eeuo pipefail
+          tar --create --gzip --file "${RUNNER_TEMP}/publication-candidate.tar.gz" --directory "${RUNNER_TEMP}/result" publication
+          (
+            cd "${RUNNER_TEMP}"
+            sha256sum publication-candidate.tar.gz >publication-candidate.tar.gz.sha256
+          )
+
+      - name: Retain publication candidate and provenance gate
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: publication-${{ inputs.release_id }}-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/publication-candidate.tar.gz
+            ${{ runner.temp }}/publication-candidate.tar.gz.sha256
+            ${{ runner.temp }}/result/evidence/gate-sigstore-provenance.json
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0

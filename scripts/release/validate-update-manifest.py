@@ -354,7 +354,7 @@ def validate_manifest(
             immutable_base_url,
             archive=True,
         )
-        expected_format = "zip" if operating_system == "windows" else "tar.gz"
+        expected_format = "zip" if operating_system in {"darwin", "windows"} else "tar.gz"
         expected_media = "application/zip" if expected_format == "zip" else "application/gzip"
         if archive.get("format") != expected_format or archive.get("media_type") != expected_media:
             raise ManifestError(f"{description} archive format or media type is invalid")

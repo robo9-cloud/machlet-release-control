@@ -1,0 +1,103 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Disabled-by-default Machlet aws-kms-v1 break-glass signing resources
+
+Parameters:
+  GitHubOIDCProviderArn:
+    Type: String
+    Description: Existing account-scoped token.actions.githubusercontent.com provider ARN
+    AllowedPattern: '^arn:(aws|aws-us-gov):iam::[0-9]{12}:oidc-provider/token\.actions\.githubusercontent\.com$'
+  ReleaseControlRepository:
+    Type: String
+    Default: robo9-cloud/machlet-release-control
+    AllowedValues: [robo9-cloud/machlet-release-control]
+  ReleaseControlRepositoryId:
+    Type: String
+    Default: '1345499976'
+    AllowedValues: ['1345499976']
+  ReleaseControlOwnerId:
+    Type: String
+    Default: '98675582'
+    AllowedValues: ['98675582']
+  ProductionEnvironment:
+    Type: String
+    Default: production-signing
+    AllowedValues: [production-signing]
+
+Resources:
+  SigningKey:
+    Type: AWS::KMS::Key
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      Description: Machlet pre-published aws-kms-v1 break-glass signing key
+      Enabled: true
+      EnableKeyRotation: false
+      KeySpec: ECC_NIST_P256
+      KeyUsage: SIGN_VERIFY
+      MultiRegion: false
+      PendingWindowInDays: 30
+      KeyPolicy:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: EnableAccountAdministration
+            Effect: Allow
+            Principal:
+              AWS: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:root
+            Action: kms:*
+            Resource: '*'
+      Tags:
+        - Key: machlet:purpose
+          Value: break-glass-release-signing
+        - Key: machlet:scheme
+          Value: aws-kms-v1
+
+  SigningKeyAlias:
+    Type: AWS::KMS::Alias
+    Properties:
+      AliasName: alias/machlet-release-break-glass
+      TargetKeyId: !Ref SigningKey
+
+  SigningRole:
+    Type: AWS::IAM::Role
+    Properties:
+      Description: Exact public workflow identity allowed to invoke the break-glass key
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Federated: !Ref GitHubOIDCProviderArn
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                token.actions.githubusercontent.com:aud: sts.amazonaws.com
+                token.actions.githubusercontent.com:event_name: workflow_dispatch
+                token.actions.githubusercontent.com:job_workflow_ref: robo9-cloud/machlet-release-control/.github/workflows/sign-kms-fallback.yml@refs/heads/main
+                token.actions.githubusercontent.com:ref: refs/heads/main
+                token.actions.githubusercontent.com:repository: !Ref ReleaseControlRepository
+                token.actions.githubusercontent.com:repository_id: !Ref ReleaseControlRepositoryId
+                token.actions.githubusercontent.com:repository_owner_id: !Ref ReleaseControlOwnerId
+                token.actions.githubusercontent.com:sub: !Sub repo:${ReleaseControlRepository}:environment:${ProductionEnvironment}
+      Policies:
+        - PolicyName: SignWithExactBreakGlassKey
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - kms:DescribeKey
+                  - kms:GetPublicKey
+                  - kms:Sign
+                Resource: !GetAtt SigningKey.Arn
+      Tags:
+        - Key: machlet:purpose
+          Value: break-glass-release-signing
+
+Outputs:
+  KeyArn:
+    Value: !GetAtt SigningKey.Arn
+  KeyId:
+    Value: !Ref SigningKey
+  RoleArn:
+    Value: !GetAtt SigningRole.Arn

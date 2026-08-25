@@ -57,7 +57,7 @@ GATE_WORKFLOWS = {
     "authenticode-windows-arm64": "sign-windows.yml",
     "notarization-darwin-amd64": "sign-macos.yml",
     "notarization-darwin-arm64": "sign-macos.yml",
-    "sigstore-provenance": "sign-provenance.yml",
+    "sigstore-provenance": "sign-release.yml",
     "public-docs": "verify-candidate.yml",
     "preview-anonymous-downloads": "preview-smoke.yml",
 }
@@ -193,7 +193,7 @@ def publication_subjects(publication: object) -> dict[str, tuple[str, int]]:
 
 
 def expected_archive_name(version: str, platform: str) -> str:
-    extension = "zip" if platform.startswith("windows_") else "tar.gz"
+    extension = "zip" if platform.startswith(("windows_", "darwin_")) else "tar.gz"
     return f"machlet_{version}_{platform}.{extension}"
 
 
@@ -216,14 +216,12 @@ def validate_gate(
     release = require_mapping(gate.get("release"), f"promotion gate {name} release")
     require_fields(
         release,
-        {"id", "commit", "publication_manifest_sha256"},
+        {"id", "commit"},
         f"promotion gate {name} release",
     )
     if (
         release.get("id") != getattr(publication, "version")
         or release.get("commit") != getattr(publication, "commit")
-        or release.get("publication_manifest_sha256")
-        != getattr(publication, "manifest_sha256")
     ):
         raise EvidenceError(f"promotion gate {name} refers to another release")
     verified_at = parse_timestamp(gate.get("verified_at"), f"promotion gate {name} time")
@@ -271,7 +269,14 @@ def validate_gate(
         ordered.append(subject_name)
     if ordered != sorted(ordered):
         raise EvidenceError(f"promotion gate {name} subjects are not sorted")
-    if "publication-manifest.json" not in found:
+    publication_bound_gates = {
+        "binary-terms",
+        "release-audit",
+        "dependency-compliance",
+        "disclosure-audit",
+        "public-docs",
+    }
+    if name in publication_bound_gates and "publication-manifest.json" not in found:
         raise EvidenceError(f"promotion gate {name} is not bound to the publication manifest")
 
     platform = PLATFORM_GATE_ARCHIVES.get(name)

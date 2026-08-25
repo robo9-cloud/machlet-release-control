@@ -105,7 +105,7 @@ def create(
     platforms = []
     for operating_system, architecture in PLATFORMS:
         platform = f"{operating_system}_{architecture}"
-        extension = "zip" if operating_system == "windows" else "tar.gz"
+        extension = "zip" if operating_system in {"darwin", "windows"} else "tar.gz"
         archive_name = f"machlet_{version}_{platform}.{extension}"
         archive_media = "application/zip" if extension == "zip" else "application/gzip"
         archive = add(
@@ -261,7 +261,15 @@ def create(
     expires = (now + dt.timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
     gate_references = []
     for index, gate_name in enumerate(sorted(EVIDENCE.REQUIRED_GATES)):
-        names = {"publication-manifest.json"}
+        names: set[str] = set()
+        if gate_name in {
+            "binary-terms",
+            "release-audit",
+            "dependency-compliance",
+            "disclosure-audit",
+            "public-docs",
+        }:
+            names.add("publication-manifest.json")
         platform = EVIDENCE.PLATFORM_GATE_ARCHIVES.get(gate_name)
         if platform:
             names.add(EVIDENCE.expected_archive_name(version, platform))
@@ -281,7 +289,6 @@ def create(
             "release": {
                 "id": version,
                 "commit": commit,
-                "publication_manifest_sha256": digest(publication_content),
             },
             "verified_at": verified,
             "producer": {
@@ -302,28 +309,8 @@ def create(
         gate_references.append(
             {"name": gate_name, "file": filename, "sha256": digest(content), "size": len(content)}
         )
-    promotion = {
-        "schema_version": 1,
-        "product": "machlet",
-        "release": {
-            "id": version,
-            "commit": commit,
-            "publication_manifest_sha256": digest(publication_content),
-        },
-        "binary_terms": update_manifest["binary_terms"],
-        "generated_at": generated,
-        "expires_at": expires,
-        "gates": gate_references,
-        "signature": {
-            "scheme": "sigstore-keyless-v1",
-            "bundle": "promotion-evidence.json.sigstore.json",
-            "issuer": EVIDENCE.SIGSTORE_ISSUER,
-            "identity": EVIDENCE.PROMOTION_IDENTITY,
-        },
-    }
-    (evidence_directory / "promotion-evidence.json").write_bytes(
-        PUBLISHER.canonical_json(promotion)
-    )
+    # The protected promotion workflow constructs and signs the aggregate
+    # statement after independently validating these exact gate records.
 
 
 def main() -> int:

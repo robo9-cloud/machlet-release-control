@@ -1,0 +1,134 @@
+name: Assemble native-signed final candidate
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_id:
+        description: Exact YYYY.MM.DD-12_HEX release ID
+        required: true
+        type: string
+      commit:
+        description: Exact full 40-character product commit
+        required: true
+        type: string
+      raw_candidate_url:
+        description: Public HTTPS immutable raw signing-candidate URL
+        required: true
+        type: string
+      raw_candidate_sha256:
+        description: Exact raw signing-candidate archive SHA-256
+        required: true
+        type: string
+      windows_run_id:
+        description: Successful sign-windows workflow run ID
+        required: true
+        type: string
+      macos_run_id:
+        description: Successful sign-macos workflow run ID
+        required: true
+        type: string
+      release_metadata_json:
+        description: Exact JSON with channel, URLs, terms, publication time, and three minimum OS versions
+        required: true
+        type: string
+
+permissions: {}
+
+env:
+  PYTHONDONTWRITEBYTECODE: "1"
+
+concurrency:
+  group: final-candidate-${{ inputs.release_id }}
+  cancel-in-progress: false
+
+jobs:
+  assemble:
+    name: Validate native evidence and assemble final subjects
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Check out public control tooling only
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Authorize exact hosted invocation
+        run: |
+          python3 scripts/authorize-invocation.py \
+            --repository "${GITHUB_REPOSITORY}" \
+            --ref "${GITHUB_REF}" \
+            --event "${GITHUB_EVENT_NAME}" \
+            --runner-environment "${RUNNER_ENVIRONMENT}" \
+            --release-id '${{ inputs.release_id }}' \
+            --commit '${{ inputs.commit }}'
+
+      - name: Download and safely ingest raw candidate
+        env:
+          CANDIDATE_URL: ${{ inputs.raw_candidate_url }}
+          CANDIDATE_SHA256: ${{ inputs.raw_candidate_sha256 }}
+        run: |
+          set -Eeuo pipefail
+          python3 scripts/fetch-candidate.py \
+            --url "${CANDIDATE_URL}" \
+            --expected-sha256 "${CANDIDATE_SHA256}" \
+            --output "${RUNNER_TEMP}/raw.tar.gz"
+          python3 scripts/ingest-signing-candidate.py \
+            --archive "${RUNNER_TEMP}/raw.tar.gz" \
+            --sha256 "${CANDIDATE_SHA256}" \
+            --output "${RUNNER_TEMP}/raw"
+
+      - name: Restore exact Windows signing output
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: windows-signed-${{ inputs.release_id }}-${{ inputs.windows_run_id }}
+          path: ${{ runner.temp }}/windows-signed
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: ${{ inputs.windows_run_id }}
+
+      - name: Restore exact macOS signing output
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: macos-signed-${{ inputs.release_id }}-${{ inputs.macos_run_id }}
+          path: ${{ runner.temp }}/macos-signed
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: ${{ inputs.macos_run_id }}
+
+      - name: Assemble final archives, SBOM bindings, manifests, and native proofs
+        env:
+          RELEASE_METADATA_JSON: ${{ inputs.release_metadata_json }}
+        run: |
+          python3 scripts/assemble-final-candidate.py \
+            --raw-candidate "${RUNNER_TEMP}/raw/candidate" \
+            --windows-signed "${RUNNER_TEMP}/windows-signed" \
+            --macos-signed "${RUNNER_TEMP}/macos-signed" \
+            --output "${RUNNER_TEMP}/final" \
+            --release-id '${{ inputs.release_id }}' \
+            --commit '${{ inputs.commit }}' \
+            --metadata-json "${RELEASE_METADATA_JSON}"
+
+      - name: Package immutable handoff artifacts
+        run: |
+          set -Eeuo pipefail
+          tar --create --gzip --file "${RUNNER_TEMP}/final-signing-candidate.tar.gz" --directory "${RUNNER_TEMP}/final" candidate
+          tar --create --gzip --file "${RUNNER_TEMP}/publication-input.tar.gz" --directory "${RUNNER_TEMP}/final" publication-input
+          (
+            cd "${RUNNER_TEMP}"
+            sha256sum final-signing-candidate.tar.gz publication-input.tar.gz >final-assembly.SHA256SUMS
+          )
+
+      - name: Retain final signing candidate and publication inputs
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: final-assembly-${{ inputs.release_id }}-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/final-signing-candidate.tar.gz
+            ${{ runner.temp }}/publication-input.tar.gz
+            ${{ runner.temp }}/final-assembly.SHA256SUMS
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0

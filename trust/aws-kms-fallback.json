@@ -1,0 +1,20 @@
+{
+  "activation_requirements": [
+    "security-owner approval",
+    "cost approval",
+    "published public key and SHA-256 fingerprint",
+    "successful offline-verification and rotation rehearsal"
+  ],
+  "audience": "sts.amazonaws.com",
+  "environment": "production-signing",
+  "key_spec": "ECC_NIST_P256",
+  "public_key_fingerprint_sha256": null,
+  "repository": "robo9-cloud/machlet-release-control",
+  "repository_id": "1345499976",
+  "repository_owner_id": "98675582",
+  "schema_version": 1,
+  "scheme": "aws-kms-v1",
+  "signing_algorithm": "ECDSA_SHA_256",
+  "status": "disabled",
+  "workflow_ref": "robo9-cloud/machlet-release-control/.github/workflows/sign-kms-fallback.yml@refs/heads/main"
+}

@@ -1,0 +1,86 @@
+name: Qualify final Machlet binaries on native platforms
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_id:
+        description: Exact YYYY.MM.DD-12_HEX release ID
+        required: true
+        type: string
+      commit:
+        description: Exact full 40-character product commit
+        required: true
+        type: string
+      candidate_url:
+        description: Public HTTPS immutable publication-candidate URL
+        required: true
+        type: string
+      candidate_sha256:
+        description: Exact publication-candidate archive SHA-256
+        required: true
+        type: string
+
+permissions: {}
+
+env:
+  PYTHONDONTWRITEBYTECODE: "1"
+
+concurrency:
+  group: native-qualification-${{ inputs.release_id }}
+  cancel-in-progress: false
+
+jobs:
+  qualify:
+    name: Native ${{ matrix.os }}/${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: linux
+            arch: amd64
+            runner: ubuntu-24.04
+          - os: linux
+            arch: arm64
+            runner: ubuntu-24.04-arm
+          - os: windows
+            arch: amd64
+            runner: windows-2025
+          - os: windows
+            arch: arm64
+            runner: windows-11-arm
+          - os: darwin
+            arch: amd64
+            runner: macos-15-intel
+          - os: darwin
+            arch: arm64
+            runner: macos-15
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Check out public control tooling only
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Authorize exact hosted invocation
+        run: python scripts/authorize-invocation.py --repository "${{ github.repository }}" --ref "${{ github.ref }}" --event "${{ github.event_name }}" --runner-environment "${{ runner.environment }}" --release-id "${{ inputs.release_id }}" --commit "${{ inputs.commit }}"
+
+      - name: Download final publication without credentials
+        run: python scripts/fetch-candidate.py --url "${{ inputs.candidate_url }}" --expected-sha256 "${{ inputs.candidate_sha256 }}" --output "${{ runner.temp }}/candidate.tar.gz"
+
+      - name: Safely ingest final publication
+        run: python scripts/ingest-publication-candidate.py --archive "${{ runner.temp }}/candidate.tar.gz" --sha256 "${{ inputs.candidate_sha256 }}" --output "${{ runner.temp }}/ingested"
+
+      - name: Execute exact version and help smoke tests
+        run: python scripts/qualify-platform.py --publication-directory "${{ runner.temp }}/ingested/publication" --output "${{ runner.temp }}/gate" --release-id "${{ inputs.release_id }}" --commit "${{ inputs.commit }}" --os "${{ matrix.os }}" --arch "${{ matrix.arch }}" --run-url "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+
+      - name: Retain exact native gate
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: native-${{ matrix.os }}-${{ matrix.arch }}-${{ inputs.release_id }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/gate
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0

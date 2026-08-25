@@ -29,9 +29,24 @@ Run the source-free checks locally with Python 3.12 or newer:
 python3 scripts/audit-repository.py
 python3 scripts/validate-workflows.py
 python3 scripts/authorize-invocation-test.py
+python3 scripts/sign-provenance-test.py
+python3 scripts/release-gate-test.py
+python3 scripts/windows-signing-test.py
+python3 scripts/macos-signing-test.py
+python3 scripts/verify-publication-test.py
+python3 scripts/qualify-platform-test.py
+python3 scripts/preview-smoke-test.py
+python3 scripts/assemble-final-candidate-test.py
+python3 scripts/assemble-promotion-evidence-test.py
+python3 scripts/validate-kms-fallback.py
 python3 scripts/release/promotion-evidence-test.py
 python3 scripts/ingest-candidate-test.py
 ```
+
+The complete operator sequence and the boundary between GitHub artifacts and
+anonymous immutable HTTPS staging are documented in
+[`docs/operations.md`](docs/operations.md). A workflow artifact is a short-lived
+handoff between reviewed jobs; it is not a public candidate URL.
 
 The Apache-2.0 license in this repository applies only to this generic release
 control tooling. Machlet binaries, product documentation, third-party guest
