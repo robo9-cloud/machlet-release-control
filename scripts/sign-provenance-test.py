@@ -34,7 +34,9 @@ class ProvenanceSigningTests(unittest.TestCase):
         self.candidate = self.root / "candidate"
         self.candidate.mkdir()
         subjects = []
-        for name, media_type in sorted(MODULE.expected_subjects(VERSION).items()):
+        for name, media_type in sorted(
+            MODULE.expected_subjects(VERSION, final=True).items()
+        ):
             content = f"final artifact {name}\n".encode()
             (self.candidate / name).write_bytes(content)
             subjects.append(
@@ -80,8 +82,8 @@ class ProvenanceSigningTests(unittest.TestCase):
             (output / "provenance-evidence.json").read_text(encoding="utf-8")
         )
         self.assertEqual(evidence["workflow_identity"], MODULE.IDENTITY)
-        self.assertEqual(len(evidence["signatures"]), 7)
-        self.assertEqual(runner.call_count, 14)
+        self.assertEqual(len(evidence["signatures"]), 8)
+        self.assertEqual(runner.call_count, 16)
         for call in runner.call_args_list[1::2]:
             command = call.args[0]
             self.assertIn(MODULE.IDENTITY, command)

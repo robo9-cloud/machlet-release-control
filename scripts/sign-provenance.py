@@ -20,7 +20,7 @@ from typing import Mapping, Sequence
 ISSUER = "https://token.actions.githubusercontent.com"
 IDENTITY = (
     "https://github.com/robo9-cloud/machlet-release-control/"
-    ".github/workflows/sign-provenance.yml@refs/heads/main"
+    ".github/workflows/sign-release.yml@refs/heads/main"
 )
 RUN_URL_PATTERN = re.compile(
     r"^https://github\.com/robo9-cloud/machlet-release-control/actions/runs/[1-9][0-9]*$"
@@ -28,7 +28,12 @@ RUN_URL_PATTERN = re.compile(
 VERSION_PATTERN = re.compile(r"^[0-9]{4}\.[0-9]{2}\.[0-9]{2}-[0-9a-f]{12}$")
 COMMIT_PATTERN = re.compile(r"^[0-9a-f]{40}$")
 SHA256_PATTERN = re.compile(r"^[0-9a-f]{64}$")
-MEDIA_TYPES = {"application/gzip", "application/json", "application/zip"}
+MEDIA_TYPES = {
+    "application/gzip",
+    "application/json",
+    "application/zip",
+    "text/plain; charset=utf-8",
+}
 MAXIMUM_SUBJECT_BYTES = 2 * 1024 * 1024 * 1024
 
 
@@ -57,17 +62,40 @@ def file_sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def expected_subjects(version: str) -> dict[str, str]:
+def expected_subjects(version: str, final: bool = False) -> dict[str, str]:
     result = {"release-manifest.json": "application/json"}
+    if final:
+        result["update-manifest.json"] = "application/json"
     for operating_system in ("darwin", "linux", "windows"):
         for architecture in ("amd64", "arm64"):
-            extension = "zip" if operating_system == "windows" else "tar.gz"
+            extension = (
+                "zip"
+                if operating_system == "windows" or (final and operating_system == "darwin")
+                else "tar.gz"
+            )
             media_type = "application/zip" if extension == "zip" else "application/gzip"
             result[f"machlet_{version}_{operating_system}_{architecture}.{extension}"] = media_type
+            if not final:
+                result[
+                    f"machlet_{version}_{operating_system}_{architecture}.cdx.json"
+                ] = "application/json"
+    if not final:
+        result.update(
+            {
+                "SHA256SUMS": "text/plain; charset=utf-8",
+                "THIRD-PARTY-NOTICES.txt": "text/plain; charset=utf-8",
+                "install.ps1": "text/plain; charset=utf-8",
+                "install.sh": "text/plain; charset=utf-8",
+                "uninstall.ps1": "text/plain; charset=utf-8",
+                "uninstall.sh": "text/plain; charset=utf-8",
+            }
+        )
     return result
 
 
-def load_request(directory: Path) -> tuple[str, str, list[dict[str, object]]]:
+def load_request(
+    directory: Path, final: bool = False
+) -> tuple[str, str, list[dict[str, object]]]:
     try:
         directory = directory.resolve(strict=True)
     except OSError as error:
@@ -104,7 +132,7 @@ def load_request(directory: Path) -> tuple[str, str, list[dict[str, object]]]:
     ):
         raise ProvenanceError("signing request release and commit do not match")
     subjects = document.get("subjects")
-    expected = expected_subjects(version)
+    expected = expected_subjects(version, final=final)
     if not isinstance(subjects, list) or len(subjects) != len(expected):
         raise ProvenanceError("signing request subject allowlist is incomplete")
     validated: list[dict[str, object]] = []
@@ -162,7 +190,7 @@ def sign(
     run_url: str,
     verified_at: dt.datetime | None = None,
 ) -> None:
-    version, commit, subjects = load_request(directory)
+    version, commit, subjects = load_request(directory, final=True)
     if not RUN_URL_PATTERN.fullmatch(run_url):
         raise ProvenanceError("public workflow run URL is invalid")
     if output.exists():

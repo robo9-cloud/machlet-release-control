@@ -51,12 +51,14 @@ class CandidateIngestionTests(unittest.TestCase):
 
     @staticmethod
     def valid_members() -> dict[str, bytes]:
-        return {
+        members = {
             "publication/publication-manifest.json": b"{}\n",
             "publication/archive.zip": b"binary bytes",
-            "evidence/promotion-evidence.json": b"{}\n",
-            "evidence/gate-release-audit.json": b"{}\n",
         }
+        members.update(
+            {f"evidence/gate-{name}.json": b"{}\n" for name in MODULE.PROMOTION_GATES}
+        )
+        return members
 
     def test_valid_tar_is_extracted_as_data(self) -> None:
         archive = self.tar(self.valid_members())

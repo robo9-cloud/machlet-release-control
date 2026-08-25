@@ -146,6 +146,16 @@ jobs:
             --output "${RUNNER_TEMP}/macos-signed" \
             --run-url "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
 
+          for architecture in amd64 arm64; do
+            python3 scripts/release-gate.py \
+              --gate "notarization-darwin-${architecture}" \
+              --release-id '${{ inputs.release_id }}' \
+              --commit '${{ inputs.commit }}' \
+              --run-url "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" \
+              --subject "${RUNNER_TEMP}/macos-signed/machlet_${{ inputs.release_id }}_darwin_${architecture}.zip" \
+              --output "${RUNNER_TEMP}/macos-signed/gate-notarization-darwin-${architecture}.json"
+          done
+
       - name: Retain accepted ZIPs and sanitized evidence
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:

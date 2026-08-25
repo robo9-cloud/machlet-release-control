@@ -38,8 +38,14 @@ jobs:
           python3 scripts/fetch-candidate-test.py
           python3 scripts/authorize-invocation-test.py
           python3 scripts/sign-provenance-test.py
+          python3 scripts/release-gate-test.py
           python3 scripts/windows-signing-test.py
           python3 scripts/macos-signing-test.py
+          python3 scripts/verify-publication-test.py
+          python3 scripts/qualify-platform-test.py
+          python3 scripts/preview-smoke-test.py
+          python3 scripts/assemble-final-candidate-test.py
+          python3 scripts/assemble-promotion-evidence-test.py
           python3 scripts/validate-kms-fallback.py
           python3 scripts/validate-kms-fallback-test.py
           python3 scripts/release/promotion-evidence-test.py

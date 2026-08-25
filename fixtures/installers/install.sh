@@ -81,7 +81,7 @@ case "$(uname -m)" in
   *) fail "unsupported machine architecture $(uname -m)" ;;
 esac
 if [[ "${platform_os}" == darwin ]]; then
-  for command in codesign spctl; do
+  for command in codesign spctl unzip; do
     command -v "${command}" >/dev/null 2>&1 || fail "required command ${command} was not found"
   done
 fi
@@ -262,10 +262,11 @@ try:
     minimum_os_version = text(minimum_os.get("version"), "minimum OS version", 64)
     archive = platform.get("archive")
     if not isinstance(archive, dict): raise ContractError("platform archive is absent")
-    expected_name = f"machlet_{version}_{os_name}_{arch}." + ("zip" if os_name == "windows" else "tar.gz")
+    archive_format = "zip" if os_name in ("darwin", "windows") else "tar.gz"
+    expected_name = f"machlet_{version}_{os_name}_{arch}." + archive_format
     expected_url = f"{immutable_base}/{expected_name}"
     digest, size = archive.get("sha256"), archive.get("size")
-    if archive.get("url") != expected_url or archive.get("format") != ("zip" if os_name == "windows" else "tar.gz"):
+    if archive.get("url") != expected_url or archive.get("format") != archive_format:
         raise ContractError("archive URL or format is invalid")
     if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
         raise ContractError("archive digest is invalid")
@@ -325,10 +326,16 @@ cosign verify-blob \
   --certificate-oidc-issuer "${sigstore_issuer}" \
   "${archive_path}" >/dev/null
 
-archive_listing="$(tar -tzf "${archive_path}")"
-[[ "${archive_listing}" == machlet ]] || fail 'archive must contain exactly the machlet executable'
 mkdir "${staging}/extracted"
-tar -xzf "${archive_path}" -C "${staging}/extracted" machlet
+if [[ "${platform_os}" == darwin ]]; then
+  archive_listing="$(unzip -Z1 "${archive_path}")"
+  [[ "${archive_listing}" == machlet ]] || fail 'archive must contain exactly the machlet executable'
+  unzip -qq "${archive_path}" machlet -d "${staging}/extracted"
+else
+  archive_listing="$(tar -tzf "${archive_path}")"
+  [[ "${archive_listing}" == machlet ]] || fail 'archive must contain exactly the machlet executable'
+  tar -xzf "${archive_path}" -C "${staging}/extracted" machlet
+fi
 staged_binary="${staging}/extracted/machlet"
 [[ -f "${staged_binary}" && ! -L "${staged_binary}" ]] || fail 'archive executable is not a regular file'
 chmod 0755 "${staged_binary}"

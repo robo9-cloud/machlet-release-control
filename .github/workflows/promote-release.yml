@@ -108,7 +108,7 @@ jobs:
           python3 scripts/ingest-candidate.py \
             --archive "${archive}" \
             --sha256 "${candidate_sha256}" \
-            --output "${RUNNER_TEMP}/verified"
+            --output "${RUNNER_TEMP}/ingested"
           {
             printf 'candidate_sha256=%s\n' "${candidate_sha256}"
             printf 'started_at=%s\n' "${started_at}"
@@ -116,6 +116,21 @@ jobs:
             printf 'distribution_id=%s\n' "${distribution_id}"
             printf 'base_url=%s\n' "${base_url}"
           } >>"${GITHUB_OUTPUT}"
+
+      - name: Assemble the exact promotion evidence
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          generated_at="$(date -u +'%Y-%m-%dT%H:%M:%SZ')"
+          expires_at="$(date -u -d '+24 hours' +'%Y-%m-%dT%H:%M:%SZ')"
+          mkdir "${RUNNER_TEMP}/verified"
+          mv "${RUNNER_TEMP}/ingested/publication" "${RUNNER_TEMP}/verified/publication"
+          python3 scripts/assemble-promotion-evidence.py \
+            --publication-directory "${RUNNER_TEMP}/verified/publication" \
+            --gates-directory "${RUNNER_TEMP}/ingested/evidence" \
+            --output "${RUNNER_TEMP}/verified/evidence" \
+            --generated-at "${generated_at}" \
+            --expires-at "${expires_at}"
 
       - name: Sign and verify the exact promotion evidence
         shell: bash

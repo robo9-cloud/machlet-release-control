@@ -40,7 +40,12 @@ def validate() -> list[str]:
         ):
             if forbidden in contents:
                 failures.append(f"{workflow.name} contains forbidden token: {forbidden}")
-        hosted_images = ("runs-on: ubuntu-24.04", "runs-on: windows-2025", "runs-on: macos-15")
+        hosted_images = (
+            "runs-on: ubuntu-24.04",
+            "runs-on: windows-2025",
+            "runs-on: macos-15",
+            "runs-on: ${{ matrix.runner }}",
+        )
         if "runs-on:" in contents and not any(image in contents for image in hosted_images):
             failures.append(f"{workflow.name} must use the declared GitHub-hosted image")
 
@@ -71,9 +76,9 @@ def validate() -> list[str]:
     if contents.count("aws-actions/configure-aws-credentials@") != 1:
         failures.append("exactly one cloud credential action is allowed")
 
-    provenance = WORKFLOW_DIRECTORY / "sign-provenance.yml"
+    provenance = WORKFLOW_DIRECTORY / "sign-release.yml"
     if not provenance.is_file():
-        failures.append("sign-provenance.yml is missing")
+        failures.append("sign-release.yml is missing")
     else:
         provenance_contents = provenance.read_text(encoding="utf-8")
         for value in (
@@ -91,7 +96,73 @@ def validate() -> list[str]:
         if re.search(
             r"^\s{2}(?:push|pull_request|schedule):", provenance_contents, re.MULTILINE
         ):
-            failures.append("sign-provenance.yml must be manual-only")
+            failures.append("sign-release.yml must be manual-only")
+
+    for filename, required in {
+        "assemble-final-candidate.yml": (
+            "scripts/ingest-signing-candidate.py",
+            "scripts/assemble-final-candidate.py",
+            "windows_run_id:",
+            "macos_run_id:",
+        ),
+        "assemble-publication.yml": (
+            "scripts/assemble-publication.py",
+            "final_assembly_run_id:",
+            "sign_release_run_id:",
+            "publication-candidate.tar.gz",
+        ),
+        "assemble-promotion-candidate.yml": (
+            "scripts/assemble-promotion-evidence.py",
+            "Bind all 17 exact promotion gates",
+            "promotion-candidate.tar.gz",
+        ),
+        "verify-candidate.yml": (
+            "scripts/ingest-publication-candidate.py",
+            "scripts/verify-publication.py",
+            "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02",
+        ),
+        "preview-smoke.yml": (
+            "scripts/fetch-candidate.py",
+            "scripts/preview-smoke.py",
+            "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02",
+        ),
+        "qualify-platforms.yml": (
+            "ubuntu-24.04-arm",
+            "windows-11-arm",
+            "macos-15-intel",
+            "scripts/qualify-platform.py",
+        ),
+    }.items():
+        workflow = WORKFLOW_DIRECTORY / filename
+        if not workflow.is_file():
+            failures.append(f"{filename} is missing")
+            continue
+        workflow_contents = workflow.read_text(encoding="utf-8")
+        for value in (
+            "workflow_dispatch:",
+            "permissions: {}",
+            "scripts/authorize-invocation.py",
+            "persist-credentials: false",
+            *required,
+        ):
+            require(workflow_contents, value, filename, failures)
+        if re.search(
+            r"^\s{2}(?:push|pull_request|schedule):", workflow_contents, re.MULTILINE
+        ):
+            failures.append(f"{filename} must be manual-only")
+
+    for script in (
+        "assemble-final-candidate.py",
+        "assemble-publication.py",
+        "assemble-promotion-evidence.py",
+        "ingest-publication-candidate.py",
+        "preview-smoke.py",
+        "qualify-platform.py",
+        "release-gate.py",
+        "verify-publication.py",
+    ):
+        if not (ROOT / "scripts" / script).is_file():
+            failures.append(f"required release-control script is missing: {script}")
 
     macos = WORKFLOW_DIRECTORY / "sign-macos.yml"
     if macos.is_file():

@@ -44,7 +44,7 @@ class WindowsSigningTests(unittest.TestCase):
         self.candidate.mkdir()
         subjects = []
         for name, media_type in sorted(MODULE.POLICY.expected_subjects(VERSION).items()):
-            if "_windows_" in name:
+            if "_windows_" in name and name.endswith(".zip"):
                 architecture = "arm64" if "_arm64." in name else "amd64"
                 content = self.pe(architecture, b" unsigned " + name.encode())
                 MODULE.write_zip(self.candidate / name, content)

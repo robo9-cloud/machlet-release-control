@@ -26,6 +26,25 @@ FORBIDDEN_SUFFIXES = {
     ".ts", ".tsx", ".jsx",
 }
 FORBIDDEN_NAMES = {".git", "go.mod", "go.sum", "package-lock.json", "cmd", "internal"}
+PROMOTION_GATES = {
+    "binary-terms",
+    "release-audit",
+    "dependency-compliance",
+    "disclosure-audit",
+    "native-linux-amd64",
+    "native-linux-arm64",
+    "native-windows-amd64",
+    "native-windows-arm64",
+    "native-darwin-amd64",
+    "native-darwin-arm64",
+    "authenticode-windows-amd64",
+    "authenticode-windows-arm64",
+    "notarization-darwin-amd64",
+    "notarization-darwin-arm64",
+    "sigstore-provenance",
+    "public-docs",
+    "preview-anonymous-downloads",
+}
 
 
 class CandidateError(ValueError):
@@ -211,10 +230,8 @@ def ingest(archive: Path, expected_sha256: str, output: Path) -> None:
         output,
         ALLOWED_ROOTS,
         frozenset(
-            {
-                "publication/publication-manifest.json",
-                "evidence/promotion-evidence.json",
-            }
+            {"publication/publication-manifest.json"}
+            | {f"evidence/gate-{name}.json" for name in PROMOTION_GATES}
         ),
     )
 

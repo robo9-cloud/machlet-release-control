@@ -1,0 +1,86 @@
+name: Verify final Machlet publication candidate
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_id:
+        description: Exact YYYY.MM.DD-12_HEX release ID
+        required: true
+        type: string
+      commit:
+        description: Exact full 40-character product commit
+        required: true
+        type: string
+      candidate_url:
+        description: Public HTTPS immutable publication-candidate URL
+        required: true
+        type: string
+      candidate_sha256:
+        description: Exact publication-candidate archive SHA-256
+        required: true
+        type: string
+
+permissions: {}
+
+env:
+  PYTHONDONTWRITEBYTECODE: "1"
+
+concurrency:
+  group: verify-candidate-${{ inputs.release_id }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Release, compliance, disclosure, terms, and docs gates
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Check out public control tooling only
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Authorize exact hosted invocation
+        run: |
+          python3 scripts/authorize-invocation.py \
+            --repository "${GITHUB_REPOSITORY}" \
+            --ref "${GITHUB_REF}" \
+            --event "${GITHUB_EVENT_NAME}" \
+            --runner-environment "${RUNNER_ENVIRONMENT}" \
+            --release-id '${{ inputs.release_id }}' \
+            --commit '${{ inputs.commit }}'
+
+      - name: Download and safely ingest final publication
+        env:
+          CANDIDATE_URL: ${{ inputs.candidate_url }}
+          CANDIDATE_SHA256: ${{ inputs.candidate_sha256 }}
+        run: |
+          set -Eeuo pipefail
+          python3 scripts/fetch-candidate.py \
+            --url "${CANDIDATE_URL}" \
+            --expected-sha256 "${CANDIDATE_SHA256}" \
+            --output "${RUNNER_TEMP}/candidate.tar.gz"
+          python3 scripts/ingest-publication-candidate.py \
+            --archive "${RUNNER_TEMP}/candidate.tar.gz" \
+            --sha256 "${CANDIDATE_SHA256}" \
+            --output "${RUNNER_TEMP}/ingested"
+
+      - name: Verify and record the five non-native gates
+        run: |
+          python3 scripts/verify-publication.py \
+            --publication-directory "${RUNNER_TEMP}/ingested/publication" \
+            --output "${RUNNER_TEMP}/gates" \
+            --release-id '${{ inputs.release_id }}' \
+            --commit '${{ inputs.commit }}' \
+            --run-url "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+
+      - name: Retain exact gate records
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: candidate-gates-${{ inputs.release_id }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/gates
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0

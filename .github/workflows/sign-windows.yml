@@ -118,6 +118,16 @@ jobs:
             --output "$env:RUNNER_TEMP\windows-signed" `
             --run-url "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"
 
+          foreach ($architecture in @('amd64', 'arm64')) {
+            python scripts/release-gate.py `
+              --gate "authenticode-windows-$architecture" `
+              --release-id '${{ inputs.release_id }}' `
+              --commit '${{ inputs.commit }}' `
+              --run-url "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID" `
+              --subject "$env:RUNNER_TEMP\windows-signed\machlet_${{ inputs.release_id }}_windows_$architecture.zip" `
+              --output "$env:RUNNER_TEMP\windows-signed\gate-authenticode-windows-$architecture.json"
+          }
+
       - name: Retain exact signed archives and sanitized evidence
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:

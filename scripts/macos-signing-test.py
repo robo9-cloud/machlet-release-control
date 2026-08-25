@@ -54,7 +54,7 @@ class MacOSSigningTests(unittest.TestCase):
         self.candidate.mkdir()
         subjects = []
         for name, media_type in sorted(MODULE.POLICY.expected_subjects(VERSION).items()):
-            if "_darwin_" in name:
+            if "_darwin_" in name and name.endswith(".tar.gz"):
                 architecture = "arm64" if "_arm64." in name else "amd64"
                 self.write_tar(self.candidate / name, self.macho(architecture, name.encode()))
             else:

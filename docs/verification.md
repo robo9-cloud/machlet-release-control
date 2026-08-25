@@ -17,10 +17,13 @@ extracting it. Verify that exact archive's retained provenance bundle with:
 ```bash
 cosign verify-blob \
   --bundle machlet_RELEASE_PLATFORM.ARCHIVE.sigstore.json \
-  --certificate-identity 'https://github.com/robo9-cloud/machlet-release-control/.github/workflows/sign-provenance.yml@refs/heads/main' \
+  --certificate-identity 'https://github.com/robo9-cloud/machlet-release-control/.github/workflows/sign-release.yml@refs/heads/main' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-  machlet_RELEASE_PLATFORM.ARCHIVE
+machlet_RELEASE_PLATFORM.ARCHIVE
 ```
+
+Linux archives use `.tar.gz`; Windows and notarized macOS archives use `.zip`.
+The manifest media type and filename must agree with that platform contract.
 
 The bundle is portable: the same command verifies its certificate, artifact
 digest, timestamp, and transparency proof without trusting the private source

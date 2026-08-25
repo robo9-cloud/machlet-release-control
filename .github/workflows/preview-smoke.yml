@@ -1,4 +1,4 @@
-name: Sign release provenance
+name: Verify anonymous final-candidate downloads
 
 on:
   workflow_dispatch:
@@ -12,11 +12,11 @@ on:
         required: true
         type: string
       candidate_url:
-        description: Public HTTPS immutable signing-candidate URL
+        description: Anonymous public HTTPS immutable publication-candidate URL
         required: true
         type: string
       candidate_sha256:
-        description: Exact signing-candidate archive SHA-256
+        description: Exact publication-candidate archive SHA-256
         required: true
         type: string
 
@@ -26,18 +26,16 @@ env:
   PYTHONDONTWRITEBYTECODE: "1"
 
 concurrency:
-  group: provenance-${{ inputs.release_id }}
+  group: anonymous-preview-${{ inputs.release_id }}
   cancel-in-progress: false
 
 jobs:
-  sign:
-    name: Protected keyless provenance
+  smoke:
+    name: Anonymous download and full-byte verification
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    environment: production-signing
+    timeout-minutes: 20
     permissions:
       contents: read
-      id-token: write
     steps:
       - name: Check out public control tooling only
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -54,10 +52,7 @@ jobs:
             --release-id '${{ inputs.release_id }}' \
             --commit '${{ inputs.commit }}'
 
-      - name: Install pinned Cosign
-        uses: sigstore/cosign-installer@d58896d6a1865668819e1d91763c7751a165e159 # v3.9.2
-
-      - name: Download and safely ingest immutable signing candidate
+      - name: Download without credentials and verify immutable digest
         env:
           CANDIDATE_URL: ${{ inputs.candidate_url }}
           CANDIDATE_SHA256: ${{ inputs.candidate_sha256 }}
@@ -67,35 +62,25 @@ jobs:
             --url "${CANDIDATE_URL}" \
             --expected-sha256 "${CANDIDATE_SHA256}" \
             --output "${RUNNER_TEMP}/candidate.tar.gz"
-          python3 scripts/ingest-signing-candidate.py \
+          python3 scripts/ingest-publication-candidate.py \
             --archive "${RUNNER_TEMP}/candidate.tar.gz" \
             --sha256 "${CANDIDATE_SHA256}" \
             --output "${RUNNER_TEMP}/ingested"
 
-      - name: Sign and immediately verify every final subject
+      - name: Verify every final byte and record preview gate
         run: |
-          python3 scripts/sign-provenance.py \
-            --directory "${RUNNER_TEMP}/ingested/candidate" \
-            --output "${RUNNER_TEMP}/signed" \
-            --cosign cosign \
+          python3 scripts/preview-smoke.py \
+            --publication-directory "${RUNNER_TEMP}/ingested/publication" \
+            --output "${RUNNER_TEMP}/gate" \
+            --release-id '${{ inputs.release_id }}' \
+            --commit '${{ inputs.commit }}' \
             --run-url "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
 
-      - name: Package exact signed result
-        run: |
-          set -Eeuo pipefail
-          tar --create --gzip \
-            --file "${RUNNER_TEMP}/signed-provenance.tar.gz" \
-            --directory "${RUNNER_TEMP}/signed" .
-          sha256sum "${RUNNER_TEMP}/signed-provenance.tar.gz" \
-            >"${RUNNER_TEMP}/signed-provenance.tar.gz.sha256"
-
-      - name: Retain signed subjects, bundles, and sanitized evidence
+      - name: Retain exact anonymous-download gate
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: signed-provenance-${{ inputs.release_id }}-${{ github.run_id }}
-          path: |
-            ${{ runner.temp }}/signed-provenance.tar.gz
-            ${{ runner.temp }}/signed-provenance.tar.gz.sha256
+          name: preview-gate-${{ inputs.release_id }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/gate
           if-no-files-found: error
           retention-days: 7
           compression-level: 0
