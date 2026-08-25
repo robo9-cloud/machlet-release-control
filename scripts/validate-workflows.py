@@ -40,7 +40,8 @@ def validate() -> list[str]:
         ):
             if forbidden in contents:
                 failures.append(f"{workflow.name} contains forbidden token: {forbidden}")
-        if "runs-on:" in contents and "runs-on: ubuntu-24.04" not in contents:
+        hosted_images = ("runs-on: ubuntu-24.04", "runs-on: windows-2025", "runs-on: macos-15")
+        if "runs-on:" in contents and not any(image in contents for image in hosted_images):
             failures.append(f"{workflow.name} must use the declared GitHub-hosted image")
 
     promote = WORKFLOW_DIRECTORY / "promote-release.yml"
@@ -103,6 +104,25 @@ def validate() -> list[str]:
     ):
         if value not in authorization:
             failures.append(f"authorization policy is missing exact claim: {value}")
+
+    windows = WORKFLOW_DIRECTORY / "sign-windows.yml"
+    if windows.is_file():
+        windows_contents = windows.read_text(encoding="utf-8")
+        for value in (
+            "workflow_dispatch:",
+            "permissions: {}",
+            "environment: production-signing",
+            "runs-on: windows-2025",
+            "id-token: write",
+            "scripts/authorize-invocation.py",
+            "scripts/windows-signing.py",
+            "scripts/verify-authenticode.ps1",
+            "cache-dependencies: false",
+            "persist-credentials: false",
+        ):
+            require(windows_contents, value, windows.name, failures)
+        if re.search(r"^\s{2}(?:push|pull_request|schedule):", windows_contents, re.MULTILINE):
+            failures.append("sign-windows.yml must be manual-only")
 
     codeowners = (ROOT / ".github" / "CODEOWNERS").read_text(encoding="utf-8")
     for sensitive in ("/.github/workflows/", "/scripts/", "/schemas/", "/trust/"):

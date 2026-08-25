@@ -1,0 +1,143 @@
+name: Sign Windows release archives
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_id:
+        description: Exact YYYY.MM.DD-12_HEX release ID
+        required: true
+        type: string
+      commit:
+        description: Exact full 40-character product commit
+        required: true
+        type: string
+      candidate_url:
+        description: Public HTTPS immutable signing-candidate URL
+        required: true
+        type: string
+      candidate_sha256:
+        description: Exact signing-candidate archive SHA-256
+        required: true
+        type: string
+
+permissions: {}
+
+env:
+  PYTHONDONTWRITEBYTECODE: "1"
+
+concurrency:
+  group: windows-signing-${{ inputs.release_id }}
+  cancel-in-progress: false
+
+jobs:
+  sign:
+    name: Protected Windows signing
+    runs-on: windows-2025
+    timeout-minutes: 45
+    environment: production-signing
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Check out public control tooling only
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Authorize exact hosted invocation
+        shell: pwsh
+        run: |
+          python scripts/authorize-invocation.py `
+            --repository $env:GITHUB_REPOSITORY `
+            --ref $env:GITHUB_REF `
+            --event $env:GITHUB_EVENT_NAME `
+            --runner-environment $env:RUNNER_ENVIRONMENT `
+            --release-id '${{ inputs.release_id }}' `
+            --commit '${{ inputs.commit }}'
+
+      - name: Download and safely prepare both Windows archives
+        shell: pwsh
+        env:
+          CANDIDATE_URL: ${{ inputs.candidate_url }}
+          CANDIDATE_SHA256: ${{ inputs.candidate_sha256 }}
+        run: |
+          python scripts/fetch-candidate.py `
+            --url $env:CANDIDATE_URL `
+            --expected-sha256 $env:CANDIDATE_SHA256 `
+            --output "$env:RUNNER_TEMP\candidate.tar.gz"
+          python scripts/ingest-signing-candidate.py `
+            --archive "$env:RUNNER_TEMP\candidate.tar.gz" `
+            --sha256 $env:CANDIDATE_SHA256 `
+            --output "$env:RUNNER_TEMP\ingested"
+          python scripts/windows-signing.py prepare `
+            --candidate "$env:RUNNER_TEMP\ingested\candidate" `
+            --output "$env:RUNNER_TEMP\windows-work"
+
+      - name: Obtain short-lived Azure authority with GitHub OIDC
+        uses: Azure/login@f5d393ae46f8fde4be8b75f32e3fc50e654ad0ca # v3.0.1
+        with:
+          client-id: ${{ vars.AZURE_SIGNING_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_SIGNING_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SIGNING_SUBSCRIPTION_ID }}
+
+      - name: Sign and timestamp both executables with Artifact Signing
+        uses: Azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+        with:
+          endpoint: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.AZURE_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.AZURE_SIGNING_CERTIFICATE_PROFILE }}
+          files: |
+            ${{ runner.temp }}\windows-work\amd64\machlet.exe
+            ${{ runner.temp }}\windows-work\arm64\machlet.exe
+          file-digest: SHA256
+          timestamp-digest: SHA256
+          cache-dependencies: false
+          trace: false
+          exclude-environment-credential: true
+          exclude-workload-identity-credential: true
+          exclude-managed-identity-credential: true
+          exclude-shared-token-cache-credential: true
+          exclude-visual-studio-credential: true
+          exclude-visual-studio-code-credential: true
+          exclude-azure-cli-credential: false
+          exclude-azure-powershell-credential: true
+          exclude-azure-developer-cli-credential: true
+          exclude-interactive-browser-credential: true
+
+      - name: Verify Authenticode, timestamp, and SignTool policy
+        shell: pwsh
+        run: |
+          foreach ($architecture in @('amd64', 'arm64')) {
+            & scripts/verify-authenticode.ps1 `
+              -Architecture $architecture `
+              -Executable "$env:RUNNER_TEMP\windows-work\$architecture\machlet.exe" `
+              -Output "$env:RUNNER_TEMP\windows-work\$architecture\verification.json"
+          }
+          python scripts/windows-signing.py package `
+            --work "$env:RUNNER_TEMP\windows-work" `
+            --output "$env:RUNNER_TEMP\windows-signed" `
+            --run-url "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"
+
+      - name: Retain exact signed archives and sanitized evidence
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: windows-signed-${{ inputs.release_id }}-${{ github.run_id }}
+          path: ${{ runner.temp }}\windows-signed
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+      - name: Remove signing workspace and short-lived material
+        if: ${{ always() }}
+        shell: pwsh
+        run: |
+          foreach ($path in @(
+            "$env:RUNNER_TEMP\candidate.tar.gz",
+            "$env:RUNNER_TEMP\ingested",
+            "$env:RUNNER_TEMP\windows-work",
+            "$env:RUNNER_TEMP\windows-signed"
+          )) {
+            if (Test-Path -LiteralPath $path) {
+              Remove-Item -LiteralPath $path -Recurse -Force
+            }
+          }
